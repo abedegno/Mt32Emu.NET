@@ -7,6 +7,14 @@ namespace Munt.NET;
 /// Implementations: Mt32EmuEngine (CM-32L/MT-32), MeltySynthEngine (SoundFont),
 /// AdlMidiEngine (OPL/AdLib).
 /// </summary>
+/// <remarks>
+/// Threading contract: implementations are NOT thread-safe. Callers must
+/// serialise all calls (PlayMsg / PlaySysex / Render / Reset) — typically
+/// by gating them behind a single producer thread or an external lock.
+/// The contract is single-threaded purely for simplicity; the underlying
+/// native synths (mt32emu, libADLMIDI) have their own serialisation
+/// requirements that would otherwise need to be reasoned about per-backend.
+/// </remarks>
 public interface ISynthEngine : IDisposable
 {
     /// <summary>

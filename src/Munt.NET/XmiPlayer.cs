@@ -4,22 +4,52 @@ using System.IO;
 
 namespace Munt.NET;
 
+/// <summary>
+/// Real-time player for XMI (eXtended MIDI) data — the Miles Design format
+/// used by Origin's late-80s / early-90s games including Ultima Underworld.
+/// </summary>
+/// <remarks>
+/// <para>XMI differs from standard SMF in two ways that matter here:
+/// a fixed 120 Hz timing base (so one "tick" = 1/120 s regardless of tempo),
+/// and note-on events that carry their own duration inline — parsing emits
+/// a synthetic NoteOff event at the appropriate later tick. The sequencer
+/// that does that lives in <see cref="XmiSequencer"/>; this class consumes
+/// the flat MidiEvent list it produces.</para>
+/// <para>Contrast with <c>XmiSequencer.RenderXmiToPcm</c>, which renders a
+/// full XMI offline into a PCM buffer. XmiPlayer is the real-time
+/// counterpart: it advances a sample-accurate tick cursor, fires events as
+/// they fall due, and renders PCM in arbitrary-sized chunks between them.
+/// This lets callers pump audio a few milliseconds at a time into a stream
+/// generator, with immediate response to Load/Stop/Loop.</para>
+/// <para>Not thread-safe — callers must serialise their own access.</para>
+/// </remarks>
 public sealed class XmiPlayer : IDisposable
 {
     private readonly ISynthEngine _synth;
     private readonly int _sampleRate;
+    // Ticks advanced per PCM sample. XMI runs at a fixed 120 Hz tick rate,
+    // so at 44.1 kHz this is ~0.00272 ticks/sample.
     private readonly double _ticksPerSample;
 
     private List<XmiSequencer.MidiEvent>? _events;
     private int _nextEventIdx;
     private double _currentTick;
+    // Last tick at which an event fires (or a small positive value if all
+    // events are at tick 0). Used to extend the render past the final event
+    // and to protect the loop from spinning on zero-length tracks.
     private double _endTick;
     private bool _disposed;
 
+    /// <summary>If true, playback restarts from tick 0 after the last event.</summary>
     public bool Loop { get; set; }
 
+    /// <summary>True while an event list is loaded and Render will produce audio.</summary>
     public bool IsPlaying => _events != null && _events.Count > 0;
 
+    /// <summary>
+    /// Create a player bound to a synth engine. The engine is not owned by
+    /// the player — callers dispose it separately.
+    /// </summary>
     public XmiPlayer(ISynthEngine synth, int sampleRate = 44100)
     {
         _synth = synth ?? throw new ArgumentNullException(nameof(synth));
@@ -27,8 +57,14 @@ public sealed class XmiPlayer : IDisposable
         _ticksPerSample = 120.0 / sampleRate;
     }
 
+    /// <summary>Load from disk — convenience wrapper around the byte[] overload.</summary>
     public void Load(string xmiFilePath) => Load(File.ReadAllBytes(xmiFilePath));
 
+    /// <summary>
+    /// Parse an XMI byte stream and begin playback from tick 0. Resets the
+    /// synth first so any notes still ringing from a previous track do not
+    /// bleed into the new one.
+    /// </summary>
     public void Load(byte[] xmiData)
     {
         CheckDisposed();
@@ -45,10 +81,33 @@ public sealed class XmiPlayer : IDisposable
             foreach (var e in _events)
                 if (e.Tick > maxTick) maxTick = e.Tick;
             // Ensure at least one sample of progression per loop so loop mode can't spin.
+            // Loop protection: if every event is at tick 0 (rare but legal —
+            // e.g. an XMI containing only program changes and a release),
+            // maxTick is 0 and the loop branch would immediately be "past
+            // the end", spinning without advancing the buffer. Forcing
+            // _endTick to at least one sample's worth of ticks guarantees
+            // Render consumes at least one sample per loop iteration.
             _endTick = Math.Max(maxTick, _ticksPerSample);
         }
     }
 
+    /// <summary>
+    /// Fill <paramref name="buffer"/> with stereo interleaved int16 PCM for
+    /// <paramref name="frameCount"/> frames. Advances the tick cursor by
+    /// <c>frameCount * _ticksPerSample</c> and fires any events whose tick
+    /// has been reached.
+    /// </summary>
+    /// <remarks>
+    /// Core algorithm per iteration:
+    ///   1. If the next event is in the future, render PCM up to its tick
+    ///      (or up to <paramref name="frameCount"/>, whichever is smaller).
+    ///   2. If the next event is due (ticksUntilEvent &lt;= 0), fire it and loop.
+    ///   3. If all events have fired, render the "tail" until _endTick; then
+    ///      either loop (reset synth + rewind) or silence-fill and return.
+    /// The synth reset on loop boundary is essential — it sends all-notes-off
+    /// so notes that were still ringing at the end of the last iteration
+    /// don't continue indefinitely into the next one.
+    /// </remarks>
     public void Render(short[] buffer, int frameCount)
     {
         CheckDisposed();
@@ -119,8 +178,14 @@ public sealed class XmiPlayer : IDisposable
         }
     }
 
+    /// <summary>uint overload matching the <see cref="ISynthEngine.Render"/> shape.</summary>
     public void Render(short[] buffer, uint frameCount) => Render(buffer, (int)frameCount);
 
+    /// <summary>
+    /// Stop playback, clear the event list, and silence the synth. After
+    /// this <see cref="IsPlaying"/> returns false and Render will emit zeros
+    /// until the next <see cref="Load(byte[])"/>.
+    /// </summary>
     public void Stop()
     {
         CheckDisposed();
@@ -130,6 +195,7 @@ public sealed class XmiPlayer : IDisposable
         _synth.Reset();
     }
 
+    /// <summary>Marks the player disposed. Does not dispose the backing synth engine.</summary>
     public void Dispose()
     {
         if (_disposed) return;
@@ -156,6 +222,12 @@ public sealed class XmiPlayer : IDisposable
         }
     }
 
+    // Scratch buffer for synth output. ISynthEngine.Render writes a
+    // contiguous block starting at index 0; we then memcpy that into the
+    // caller's buffer at an arbitrary offset. Doing this avoids pushing a
+    // per-call offset parameter through the synth-engine API (which would
+    // have to be supported by every backend — mt32emu, MeltySynth, AdlMidi
+    // — each with slightly different buffer conventions). Grown on demand.
     private short[]? _scratch;
     private void RenderChunk(short[] dest, int sampleOffset, int frameCount)
     {
