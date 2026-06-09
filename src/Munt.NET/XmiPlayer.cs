@@ -38,13 +38,24 @@ public sealed class XmiPlayer : IDisposable
     // events are at tick 0). Used to extend the render past the final event
     // and to protect the loop from spinning on zero-length tracks.
     private double _endTick;
+    // Set when a non-looping track plays past its final event and tail.
+    // Distinct from "no track loaded" (_events == null) because the synth
+    // may still be rendering natural decay; this flag is what IsPlaying
+    // surfaces to callers waiting for end-of-track to sequence the next one.
+    private bool _finished;
     private bool _disposed;
 
     /// <summary>If true, playback restarts from tick 0 after the last event.</summary>
     public bool Loop { get; set; }
 
-    /// <summary>True while an event list is loaded and Render will produce audio.</summary>
-    public bool IsPlaying => _events != null && _events.Count > 0;
+    /// <summary>
+    /// True while a track is loaded and has not yet played past its final
+    /// event. For looping tracks this stays true indefinitely; for
+    /// non-looping tracks it flips to false once the tail has been rendered.
+    /// Use this to drive end-of-track sequencing (e.g. picking the next
+    /// theme to load) without polling the event list directly.
+    /// </summary>
+    public bool IsPlaying => _events != null && _events.Count > 0 && !_finished;
 
     /// <summary>
     /// Create a player bound to a synth engine. The engine is not owned by
@@ -75,6 +86,7 @@ public sealed class XmiPlayer : IDisposable
         _nextEventIdx = 0;
         _currentTick = 0;
         _endTick = 0;
+        _finished = false;
         if (_events.Count > 0)
         {
             uint maxTick = 0;
@@ -151,6 +163,7 @@ public sealed class XmiPlayer : IDisposable
                 else
                 {
                     RenderChunk(buffer, outputOffset, samplesRemaining);
+                    _finished = true;
                     return;
                 }
             }
@@ -192,6 +205,7 @@ public sealed class XmiPlayer : IDisposable
         _events = null;
         _nextEventIdx = 0;
         _currentTick = 0;
+        _finished = false;
         _synth.Reset();
     }
 

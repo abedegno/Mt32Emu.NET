@@ -108,6 +108,42 @@ public class XmiPlayerTests
         var programChanges = synth.Events.OfType<MockSynthEngine.Event.Msg>()
             .Count(m => (m.Value & 0xFF) == 0xC0);
         Assert.Equal(1, programChanges);
+        // Regression guard for abedegno/Munt.NET#1: IsPlaying must flip
+        // false once a non-looping track has played past its final event.
+        Assert.False(player.IsPlaying);
+    }
+
+    [Fact]
+    public void Loop_True_IsPlayingStaysTrueAfterFullDuration()
+    {
+        using var synth = new MockSynthEngine();
+        using var player = new XmiPlayer(synth, 44100);
+
+        byte[] xmi = BuildMinimalXmi(new byte[] { 0xC0, 5 });
+        player.Load(xmi);
+        player.Loop = true;
+
+        var buf = new short[44100 * 2 * 2];
+        player.Render(buf, 44100 * 2);
+
+        Assert.True(player.IsPlaying);
+    }
+
+    [Fact]
+    public void Load_AfterNaturalEnd_IsPlayingReturnsTrueAgain()
+    {
+        using var synth = new MockSynthEngine();
+        using var player = new XmiPlayer(synth, 44100);
+
+        byte[] xmi = BuildMinimalXmi(new byte[] { 0xC0, 5 });
+        player.Load(xmi);
+        player.Loop = false;
+        var buf = new short[44100 * 2 * 2];
+        player.Render(buf, 44100 * 2);
+        Assert.False(player.IsPlaying);
+
+        player.Load(xmi);
+        Assert.True(player.IsPlaying);
     }
 
     [Fact]
