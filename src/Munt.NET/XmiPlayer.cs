@@ -54,6 +54,7 @@ public sealed class XmiPlayer : IDisposable
     /// non-looping tracks it flips to false once the tail has been rendered.
     /// Use this to drive end-of-track sequencing (e.g. picking the next
     /// theme to load) without polling the event list directly.
+    /// Also returns false if the loaded XMI parsed to zero events.
     /// </summary>
     public bool IsPlaying => _events != null && _events.Count > 0 && !_finished;
 
@@ -205,6 +206,9 @@ public sealed class XmiPlayer : IDisposable
         _events = null;
         _nextEventIdx = 0;
         _currentTick = 0;
+        // Defensive: _events = null already makes IsPlaying false today, but
+        // clearing _finished here keeps the field coherent in case IsPlaying
+        // is refactored to drop the _events != null guard.
         _finished = false;
         _synth.Reset();
     }

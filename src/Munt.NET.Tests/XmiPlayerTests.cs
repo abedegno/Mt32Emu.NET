@@ -147,6 +147,33 @@ public class XmiPlayerTests
     }
 
     [Fact]
+    public void Render_AfterNaturalEnd_IsIdempotent()
+    {
+        // Calling Render again after a non-looping track has finished
+        // must not throw and must keep IsPlaying false. The synth keeps
+        // emitting whatever it currently produces (silence or decay
+        // tail); the player just shouldn't re-arm into a playing state.
+        using var synth = new MockSynthEngine();
+        using var player = new XmiPlayer(synth, 44100);
+
+        byte[] xmi = BuildMinimalXmi(new byte[] { 0xC0, 5 });
+        player.Load(xmi);
+        player.Loop = false;
+        var buf = new short[44100 * 2 * 2];
+        player.Render(buf, 44100 * 2);
+        Assert.False(player.IsPlaying);
+
+        // Second Render call past end: must not throw, must keep IsPlaying false.
+        var moreBuf = new short[8192];
+        player.Render(moreBuf, 4096);
+        Assert.False(player.IsPlaying);
+
+        // Third Render call past end: same.
+        player.Render(moreBuf, 4096);
+        Assert.False(player.IsPlaying);
+    }
+
+    [Fact]
     public void Render_FillsBufferCompletely()
     {
         using var synth = new MockSynthEngine();
